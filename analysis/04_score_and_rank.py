@@ -5,18 +5,23 @@ Apply the trained classifier to ALL grants (labelled + unlabelled) and export
 a single ranked file containing all 25,000+ grants sorted by P(sleep).
 
 Why include the already-labelled grants?
-  - It acts as a sanity check: the 74 confirmed sleep grants should appear
+  - It acts as a sanity check: the 110 confirmed sleep grants should appear
     near the top of the list.
   - The Manual_Sleep_Topic column is pre-filled for grants that have already
-    been verified, so the file serves as a complete record.
+    been processed, so the file serves as a complete record.
   - When you perform manual review of the 2014–2019 grants, you can see
     everything in one place.
 
-Manual_Sleep_Topic pre-filling rules
+Manual_Sleep_Topic values
   - "yes"  → grants confirmed sleep-related by human review
-  - "no"   → grants confirmed non-sleep (either manually reviewed or ruled
-              out by keyword screening)
-  - ""     → 2014–2019 grants awaiting your manual review
+  - "no"   → grants confirmed non-sleep by human review
+  - "na"   → grants ruled out by the keyword screen (never manually reviewed)
+  - ""     → 2014–2019 grants awaiting manual review
+
+A companion Label_Source column records how each value was assigned:
+  - "manual"         → human review
+  - "keyword_screen" → ruled out by the keyword screen (no manual review)
+  - "pending"        → awaiting manual review
 
 Inputs
     analysis/labelled.csv
@@ -29,7 +34,8 @@ Inputs
 Outputs
     analysis/results/ranked_candidates.csv
         Columns: Rank, ID, Funding_body, Scheme, Organisation, Investigators,
-                 Date, Funding, P_sleep, Flagged, Manual_Sleep_Topic, Summary
+                 Date, Funding, P_sleep, Flagged, Manual_Sleep_Topic,
+                 Label_Source, Summary
 
 Run from the repo root:
     python analysis/04_score_and_rank.py
@@ -110,14 +116,13 @@ result["P_sleep"] = proba
 result["Flagged"] = np.where(proba >= threshold, "yes", "no")
 
 # Pre-fill Manual_Sleep_Topic:
-#   - Labelled grants keep their existing label (yes / no)
+#   - Labelled grants keep their existing value (yes / no / na)
 #   - Unlabelled (2014–2019) grants get an empty string (awaiting review)
+# Label_Source comes from step 1 unchanged (manual / keyword_screen / pending).
 def fill_label(row):
     label = str(row.get("Manual_Sleep_Topic", "")).strip().lower()
-    if label in ("yes", "no"):
-        return label          # already verified by human
-    if row["_source"] == "labelled":
-        return "no"           # confirmed negative (keyword-screened out)
+    if label in ("yes", "no", "na"):
+        return label          # already assigned in step 1
     return ""                 # 2014–2019: needs manual review
 
 result["Manual_Sleep_Topic"] = result.apply(fill_label, axis=1)
@@ -133,14 +138,16 @@ result = result.drop(columns=["_source"])
 n_flagged       = (result["Flagged"] == "yes").sum()
 n_confirmed_yes = (result["Manual_Sleep_Topic"] == "yes").sum()
 n_confirmed_no  = (result["Manual_Sleep_Topic"] == "no").sum()
+n_screen_na     = (result["Manual_Sleep_Topic"] == "na").sum()
 n_pending       = (result["Manual_Sleep_Topic"] == "").sum()
 
 print(f"\nSummary:")
-print(f"  Total grants in output  : {len(result):,}")
-print(f"  Confirmed sleep (yes)   : {n_confirmed_yes}")
-print(f"  Confirmed non-sleep(no) : {n_confirmed_no:,}")
-print(f"  Awaiting review (blank) : {n_pending:,}  ← 2014–2019 grants")
-print(f"  Flagged (P ≥ {threshold:.2f})      : {n_flagged:,}")
+print(f"  Total grants in output   : {len(result):,}")
+print(f"  Confirmed sleep (yes)    : {n_confirmed_yes}")
+print(f"  Confirmed non-sleep (no) : {n_confirmed_no:,}  (manually reviewed)")
+print(f"  Keyword-screened (na)    : {n_screen_na:,}")
+print(f"  Awaiting review (blank)  : {n_pending:,}  ← 2014–2019 grants")
+print(f"  Flagged (P ≥ {threshold:.2f})       : {n_flagged:,}")
 
 # Check that confirmed sleep grants cluster near the top
 yes_ranks = result.loc[result["Manual_Sleep_Topic"] == "yes", "Rank"]
@@ -168,7 +175,7 @@ print(f"  5. Stop once ~50 consecutive blanks have been marked 'no'.")
 # ── Save ───────────────────────────────────────────────────────────────────────
 cols = ["Rank", "ID", "Funding_body", "Scheme", "Organisation",
         "Investigators", "Date", "Funding", "P_sleep", "Flagged",
-        "Manual_Sleep_Topic", "Summary"]
+        "Manual_Sleep_Topic", "Label_Source", "Summary"]
 # Only keep columns that actually exist
 cols = [c for c in cols if c in result.columns]
 result[cols].to_csv(RANKED_OUT, index=False)

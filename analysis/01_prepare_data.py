@@ -7,18 +7,26 @@ then define the training set and the prediction set.
 Background
 ----------
 The manual screening was a two-step process:
-  1. A keyword list was applied to all 2020–2026 grants (~13,000 total).
+  1. A keyword list was applied to all 2020–2026 grants.
      Grants that matched NO keyword are confirmed non-sleep (true negatives).
   2. The ~197 grants that DID match at least one keyword were manually reviewed.
-     74 were confirmed sleep-related (true positives);
-     123 were confirmed non-sleep despite matching a keyword (true negatives).
+     110 were confirmed sleep-related (true positives);
+     87 were confirmed non-sleep despite matching a keyword (true negatives).
 
 This means:
-  - Training positives : 74 grants in manual-selection.csv with label "yes"
+  - Training positives : 110 grants in manual-selection.csv with label "yes"
   - Training negatives : ALL other 2020–2026 grants
-      → 123 manually-reviewed with label "no"
-      → ~12,800+ that matched no keyword (ruled out automatically)
+      → 87 manually-reviewed with label "no"
+      → the rest matched no keyword (ruled out automatically)
   - Prediction set     : all 2014–2019 grants (never screened)
+
+Two labelling concepts are kept distinct:
+  - Manual_Sleep_Topic : the human label only. "yes"/"no" for grants that were
+                         manually reviewed; "na" for grants ruled out by the
+                         keyword screen (never manually reviewed).
+  - Training_Label     : 1/0 target used by the classifier, derived from
+                         Manual_Sleep_Topic ("yes" → 1) and treating every
+                         unreviewed grant as a confirmed negative (→ 0).
 
 Using all confirmed negatives dramatically strengthens the classifier.
 
@@ -73,10 +81,22 @@ print("\nLoading manual labels …")
 labels = pd.read_csv(LABELS_CSV, dtype=str)
 labels.columns = labels.columns.str.strip()
 labels["ID"] = labels["ID"].str.strip()
+
+# Only the corrected column is treated as the human label. The old incorrect
+# column (Old_Incorrect_Manual_Sleep_Topic) is loaded but ignored here.
 labels["Manual_Sleep_Topic"] = labels["Manual_Sleep_Topic"].str.strip().str.lower()
 
-# Keep only rows with a clean yes/no label
-labels = labels[labels["Manual_Sleep_Topic"].isin(["yes", "no"])].copy()
+# Validate: the corrected column must only contain clean yes/no values.
+invalid = set(labels["Manual_Sleep_Topic"].dropna().unique()) - {"yes", "no"}
+if invalid:
+    raise ValueError(
+        f"Unexpected values in Manual_Sleep_Topic: {sorted(invalid)}. "
+        f"Expected only 'yes' or 'no'."
+    )
+if labels["ID"].duplicated().any():
+    dupes = labels.loc[labels["ID"].duplicated(), "ID"].tolist()
+    raise ValueError(f"Duplicate IDs in manual-selection.csv: {dupes}")
+
 n_pos = (labels["Manual_Sleep_Topic"] == "yes").sum()
 n_neg_reviewed = (labels["Manual_Sleep_Topic"] == "no").sum()
 print(f"  {len(labels):,} manually-reviewed grants  "
@@ -94,33 +114,64 @@ if missing:
 
 # ── Merge labels into dataset ──────────────────────────────────────────────────
 merged = dataset.merge(
-    labels[["ID", "Manual_Sleep_Topic"]],
+    labels[["ID", "Manual_Sleep_Topic", "Category"]],
     on="ID",
     how="left"
 )
 
-# ── Define training set ────────────────────────────────────────────────────────
+# ── Define screening masks ─────────────────────────────────────────────────────
 # Screened-year grants that were NOT manually reviewed matched no keyword
-# → they are confirmed negatives; assign label "no"
+# → they are confirmed negatives.
 screened_mask = merged["Year"].isin(SCREENED_YEARS)
-unreviewed_negatives_mask = screened_mask & merged["Manual_Sleep_Topic"].isna()
+manually_reviewed_mask = merged["Manual_Sleep_Topic"].isin(["yes", "no"])
+unreviewed_in_screen_mask = screened_mask & ~manually_reviewed_mask
 
-merged.loc[unreviewed_negatives_mask, "Manual_Sleep_Topic"] = "no"
+# Human-only label: never over-write it. Grants ruled out by the keyword screen
+# get "na" (not applicable — they were never manually reviewed).
+merged.loc[unreviewed_in_screen_mask, "Manual_Sleep_Topic"] = "na"
 
+# Add a source-of-label column for transparency.
+merged["Label_Source"] = "pending"  # 2014–2019: awaiting manual review
+merged.loc[manually_reviewed_mask, "Label_Source"] = "manual"
+merged.loc[unreviewed_in_screen_mask, "Label_Source"] = "keyword_screen"
+
+# Training target: an integer label for the classifier. "yes" → 1; every other
+# screened grant (manually reviewed "no" OR keyword-screen "na") is a confirmed
+# negative → 0. Grants outside the screened years have no training label (NaN).
+merged["Training_Label"] = pd.NA
+merged.loc[merged["Manual_Sleep_Topic"] == "yes", "Training_Label"] = 1
+merged.loc[screened_mask & (merged["Training_Label"].isna()), "Training_Label"] = 0
+
+# ── Define training set ────────────────────────────────────────────────────────
 labelled = merged[screened_mask].copy()
 
-n_total_neg = (labelled["Manual_Sleep_Topic"] == "no").sum()
 n_total_pos = (labelled["Manual_Sleep_Topic"] == "yes").sum()
+n_manual_no = (labelled["Manual_Sleep_Topic"] == "no").sum()
+n_na        = (labelled["Manual_Sleep_Topic"] == "na").sum()
 print(f"\nTraining set (years {min(SCREENED_YEARS)}–{max(SCREENED_YEARS)}):")
-print(f"  Total grants     : {len(labelled):,}")
-print(f"  Sleep (positive) : {n_total_pos:,}")
-print(f"  Non-sleep (neg.) : {n_total_neg:,}")
-print(f"    of which manually reviewed as 'no': {n_neg_reviewed:,}")
-print(f"    of which keyword-negative (auto)  : {n_total_neg - n_neg_reviewed:,}")
+print(f"  Total grants              : {len(labelled):,}")
+print(f"  Sleep (yes)               : {n_total_pos:,}")
+print(f"  Reviewed non-sleep (no)   : {n_manual_no:,}")
+print(f"  Keyword-screened out (na) : {n_na:,}")
+print(f"  Training_Label 1 (pos)    : {int((labelled['Training_Label'] == 1).sum()):,}")
+print(f"  Training_Label 0 (neg)    : {int((labelled['Training_Label'] == 0).sum()):,}")
+
+# Sanity: every training row must have an integer training label.
+if labelled["Training_Label"].isna().any():
+    raise ValueError("Some screened grants are missing a Training_Label.")
 
 # ── Define prediction set ──────────────────────────────────────────────────────
 # 2014–2019 grants were never screened — these are the ones we need to score
 unscreened = merged[~screened_mask].copy()
+
+# Any manually-labelled grant outside the screened years would end up in the
+# prediction set; flag it so it isn't silently treated as unlabelled.
+if (unscreened["Manual_Sleep_Topic"].isin(["yes", "no"])).any():
+    print("\n  ⚠️  Warning: manually-reviewed grants found in the prediction set:")
+    print(unscreened.loc[
+        unscreened["Manual_Sleep_Topic"].isin(["yes", "no"]),
+        ["ID", "Manual_Sleep_Topic"],
+    ].to_string(index=False))
 
 print(f"\nPrediction set (unscreened years):")
 print(f"  Total grants to score: {len(unscreened):,}")

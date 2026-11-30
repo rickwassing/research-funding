@@ -16,7 +16,7 @@ The dashboard includes funded grants from:
 
 Current dataset:
 
-- Over 25,000K funded grants
+- Over 25,000 funded grants
 - Funding rounds from 2014–2026
 - Grant summaries and award metadata
 
@@ -50,10 +50,24 @@ The application is entirely client-side, so no build step or backend is required
 
 ```
 .
-├── index.html          # Dashboard
-├── app.js              # Application logic
-├── dataset.csv         # Grant data
-├── keywords.csv        # Default keyword list
+├── index.html            # Dashboard markup
+├── styles/
+│   └── main.css          # Dashboard styles
+├── scripts/              # Application logic (ES modules)
+│   ├── main.js           # App entry point / wiring
+│   ├── data-loader.js    # CSV loading and keyword classification
+│   ├── filters.js        # Filtering logic
+│   ├── keyword-manager.js
+│   ├── charts.js         # Chart.js charts
+│   ├── ui-updater.js     # KPI cards and top tables
+│   ├── table-manager.js  # DataTable
+│   ├── csv-export.js
+│   └── utils.js
+├── data/
+│   ├── dataset.csv       # Grant data
+│   └── keywords.csv      # Default keyword list
+├── analysis/             # ML pipeline (sleep-grant classifier)
+├── archive/              # Raw agency exports and old keyword lists
 ├── README.md
 └── .github/workflows/
     └── deploy.yml
@@ -71,7 +85,7 @@ The application is entirely client-side, so no build step or backend is required
 
 Grant classification is based on case-insensitive keyword matching of grant summaries.
 
-The default keyword list focuses on sleep research but can be edited within the dashboard or by modifying `keywords.csv`.
+The keyword list focuses on sleep research but can be edited within the dashboard (or by modifying `data/keywords.csv`). The dashboard also ships a built-in default sleep keyword list as a fallback.
 
 ## Deployment
 

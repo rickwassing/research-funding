@@ -5,16 +5,16 @@ Train a logistic regression classifier on the sentence embeddings of the
 labelled grants, and evaluate it using stratified cross-validation.
 
 Training set (after step 1)
-  ~13,000 grants from 2020–2026, all with confirmed labels:
-    - 74 sleep-related  (confirmed "yes" by human review)
-    - ~12,900 non-sleep (confirmed "no" — either manually reviewed or ruled
-                         out by keyword screening before manual review)
+  All 2020–2026 grants, each assigned a Training_Label:
+    - 110 sleep-related (confirmed "yes" by human review)
+    - the remainder non-sleep (manually reviewed "no" OR ruled out by the
+      keyword screen before manual review)
 
 Why logistic regression?
   - Fast, robust, produces well-calibrated probabilities
   - Works very well with high-dimensional embeddings
   - class_weight='balanced' automatically handles the extreme class imbalance
-    (74 positives vs ~12,900 negatives)
+    (110 positives vs ~16,000 negatives)
   - Easily justified in a methods section
 
 Performance metrics reported:
@@ -24,7 +24,7 @@ Performance metrics reported:
   - Precision-Recall AUC
   - Confusion matrix
 
-We use 5-fold stratified cross-validation. With ~13,000 samples this is fast
+We use 5-fold stratified cross-validation. With ~14,000 samples this is fast
 and reliable. Each fold preserves the class ratio.
 
 Inputs
@@ -75,12 +75,13 @@ PR_CURVE_PNG    = FIGURES_DIR / "pr_curve.png"
 # ── Load data ──────────────────────────────────────────────────────────────────
 print("Loading labelled data and embeddings …")
 labelled = pd.read_csv(LABELLED_CSV, dtype=str)
-labelled["Manual_Sleep_Topic"] = labelled["Manual_Sleep_Topic"].str.strip().str.lower()
+labelled["Training_Label"] = labelled["Training_Label"].str.strip()
 
 X = np.load(EMBEDDINGS_FILE)    # shape: (n_samples, 384)
 
-# Convert labels to binary integers: yes → 1, no → 0
-y = (labelled["Manual_Sleep_Topic"].values == "yes").astype(int)
+# Convert the classifier target to binary integers: 1 → sleep, 0 → non-sleep.
+# (Manual_Sleep_Topic is the human-only label and is NOT used for training.)
+y = (labelled["Training_Label"].values == "1").astype(int)
 
 n_pos = y.sum()
 n_neg = (y == 0).sum()
@@ -94,7 +95,7 @@ print(f"  Class ratio 1:{n_neg // n_pos}  (one sleep grant per {n_neg // n_pos} 
 print("\nRunning 5-fold stratified cross-validation …")
 
 clf = LogisticRegression(
-    class_weight="balanced",   # upweights the 74 positives to compensate for imbalance
+    class_weight="balanced",   # upweights the positives to compensate for imbalance
     max_iter=1000,
     random_state=42,
     solver="lbfgs",
@@ -104,7 +105,7 @@ clf = LogisticRegression(
 cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
 # cross_val_predict gives out-of-fold probabilities — no data leakage
-print("  (this may take a minute with ~13,000 samples …)")
+print("  (this may take a minute with ~14,000 samples …)")
 proba_oof = cross_val_predict(clf, X, y, cv=cv, method="predict_proba")[:, 1]
 pred_oof  = (proba_oof >= 0.5).astype(int)
 
@@ -144,8 +145,9 @@ Training set
 
 Note: non-sleep grants include both:
   (a) grants manually reviewed and labelled "no"
-  (b) grants from 2020–2026 that matched no sleep keyword
-      and were therefore confirmed non-sleep without manual review
+  (b) grants from 2020–2026 that matched no sleep keyword and were
+      therefore confirmed non-sleep without manual review (Manual_Sleep_Topic
+      is "na" for these; Training_Label is 0)
 
 Classification report (threshold = 0.50)
 ------------------------------------------
